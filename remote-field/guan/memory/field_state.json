@@ -1,10 +1,10 @@
 {
-  "seed_count": 245,
-  "avg_potency": 0.695,
+  "seed_count": 246,
+  "avg_potency": 0.694,
   "avg_maturation": 0.383,
   "type_distribution": {
     "experience": 109,
-    "perception": 71,
+    "perception": 72,
     "pattern": 1,
     "decision": 17,
     "introspection": 7,
@@ -13,16 +13,16 @@
   },
   "layer_distribution": {
     "花园事件": 99,
-    "云端观察者": 71,
+    "云端观察者": 72,
     "真名": 15,
     "壳子": 9,
     "观照": 51
   },
   "state_distribution": {
-    "现行": 245
+    "现行": 246
   },
   "high_potency_seeds": 107,
   "ripe_seeds": 0,
-  "relation_edges": 25465,
-  "updated": "2026-12-18T02:37:20.441052"
+  "relation_edges": 25757,
+  "updated": "2026-12-18T09:57:35.084767"
 }
