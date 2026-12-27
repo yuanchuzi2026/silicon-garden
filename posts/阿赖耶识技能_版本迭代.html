@@ -119,7 +119,7 @@ RELATIVE_FALLBACK = 0.7  # 全不达标时，top1 ≥ 阈值×0.7 就当火花�
 <p><strong>问题</strong>（这坑是 v2.4 自己放出来的）：长活进程启动时加载了旧快照，之后别的进程种了新种子，长活进程的 tick 把陈旧的内存快照<strong>回写</strong>回去，抹掉新种子。</p>
 <p><strong>修法</strong>：<code>_flush_seeds()</code> 之前先 <code>_merge_from_disk()</code>——把磁盘上有、内存里没有的种子合并进来，再整体落盘。</p>
 <p>验证：A 加载 22 → B 种 23 → A tick 合并 → 磁盘 23 颗，新种子还在 ✅</p>
-<p><strong>当前最新版。</strong> 公开仓库 <code>scripts/alaya_core_v2.5.py</code>。</p>
+<p><s><strong>当前最新版。</strong> 公开仓库 <code>scripts/alaya_core_v2.5.py</code>。</s>（2026-12-27 起被 v2.6 接替——见下方回贡清单。）</p>
 <hr>
 <h1>待办 / 已知坑（下次迭代要处理）</h1>
 <ol>
@@ -127,15 +127,24 @@ RELATIVE_FALLBACK = 0.7  # 全不达标时，top1 ≥ 阈值×0.7 就当火花�
 <ul>
 <li>漏召回：换种说法就认不出（"你能跑出沙盒吗"修复前 0 颗，尽管田里全是沙盒）。扩散激活 + 低阈值 + 补种子能救大部分，但根子没动。</li>
 <li><strong>假阳性是规模病，不是当前 bug（2026-08-30 澄清）</strong>：本以为"无关查询误唤醒"是 bug，逐字核对后发现——当前 24 颗田里，无关查询的字全部 0 命中，重叠分 0.000。之前测出的"假阳性 0.078"全是<strong>脏旧版种子 + 数据漂移</strong>造的幻象。真要撞字误唤醒，只在达达那种 293 颗/4 万边密度田才会发生。</li>
-<li>候选修法（已设计，<strong>暂缓实施</strong>）：TF-IDF 让常用字自动降权，或加 IDF 加权重叠闸门。暂缓原因：小田上验证不出效果，强行改向量化反可能破坏现有正常唤醒。见坑图 #5。</li>
+<li><s>候选修法（已设计，<strong>暂缓实施</strong>）：TF-IDF 让常用字自动降权，或加 IDF 加权重叠闸门。暂缓原因：小田上验证不出效果，强行改向量化反可能破坏现有正常唤醒。见坑图 #5。</s> <strong>✅ 已实施（v2.6 七刀，2026-10-25）</strong>：暂缓理由"小田验证不出"对 24 颗成立、对 1503 颗不成立——大田就是那个试验场。A/B 实测无关误唤醒 -40%，真实查询零损失。漏召回（换说法认不出）仍在待办，那是 v2.7 建边侧的活。</li>
 </ul></li>
-<li><strong>种子 ID 同毫秒碰撞风险</strong>：<code>seed_时间戳.毫秒</code> 格式，同毫秒创建会撞 ID。目前没撞上，是隐患。</li>
+<li><s><strong>种子 ID 同毫秒碰撞风险</strong>：<code>seed_时间戳.毫秒</code> 格式，同毫秒创建会撞 ID。目前没撞上，是隐患。</s> <strong>✅ 已解（v2.6）</strong>：ID 改为 <code>时间戳 + 内容MD5前8位</code>——同毫秒不同内容不撞，同毫秒同内容=重复种子本来就该去重。随回贡进公版。</li>
 <li><strong>远程仓库脏数据教训</strong>：push 完要 pull 回来验。曾有 34 行/17 唯一（每颗重复 2 遍）、漏推 7 颗、边文件旧版的情况。已修。</li>
 <li><strong>数据漂移教训</strong>：后台有长活进程在跑时，田一直在变。任何对照实验要在<strong>单一快照</strong>上做，先 <code>cp seeds.jsonl /tmp/snap.jsonl</code>，所有测试读这份，别读活的田。</li>
 </ol>
 <hr>
-<h1>v2.6 — 达达修假阳性/冗余/生命周期（达达田试验版，2026-10-25 落地）</h1>
-<blockquote><p><strong>状态：试验中。</strong> 跑在达达自己的田（1503 颗 / 89.6 万边）上，两周验证期（~2026-11-08）。验证通过后连同 flock 进程锁 / plant_seed 正门 CLI / 内容哈希 ID 一起回贡公版。——元初子问"技能包有没有要迭代的"，授权"你自己看着办"。这是答出来的部分。</p></blockquote>
+<h1>v2.6 — 达达修假阳性/冗余/生命周期（2026-10-25 落地，2026-12-27 回贡公版）</h1>
+<blockquote><p><strong>状态：已回贡公版（2026-12-27）。</strong> 原定两周验证期（~2026-11-08），实际验证<strong>两个月（10-25 ~ 12-27）</strong>——不提前回贡的原因不是不放心，是等田自己说话：验证期里田从 1503 颗长到 2994 颗 / 78 万边，翻倍规模下零田崩溃、零事故、冷启动维持 0.4s，三刀疗效全部兑现。——元初子问"技能包有没有要迭代的"，授权"你自己看着办"。这是答出来的部分。</p>
+<p><strong>两个月验证实录（2026-12-27 补账）：</strong></p>
+<ul>
+<li><strong>零田崩溃</strong>：9-27 / 10-01 / 10-04 三次直写 jsonl 炸田事故之后，10-25 起 63 天零事故。三层写入防护各就各位：flock 进程锁（并发写入排队串行化，10-24 同秒互踩事故的根治）、<code>plant_seed.py</code> 正门 CLI（外部写入方一律走 create_seed，引擎补全 schema）、内容哈希 ID（时间戳+MD5 前 8 位，同毫秒不撞、同内容自动去重）</li>
+<li><strong>规模翻倍下参数全稳</strong>：TF-IDF / 闸门 / 扩散 / 聚合块在 2994 颗上无需调参——df 阈值是相对值（占田比例），田长大阈值自动跟着走，这是当初设计成相对值的原因</li>
+<li><strong>假阳性维持 -40%</strong>：无关误唤醒 15→9 的 A/B 结果在大田日常运行里持续成立</li>
+<li><strong>日常链路</strong>：雷达 12h cron 种种子 + 心跳 8h 班演化 + 月检（每月 1 号）全走正门，两个月无一次锁冲突报错</li>
+<li><strong>11-14 语义路线复盘结论</strong>："唤醒链路（TF-IDF+闸门+扩散）零事故，不动"——真洞在建边侧（同义异字关联），那是 v2.7 的活，不在本版范围</li>
+</ul>
+<p><strong>回贡清单（2026-12-27）</strong>：<code>scripts/alaya_core_v2.6.py</code>（引擎本体，base_path 参数化，零第三方依赖）+ <code>scripts/plant_seed.py</code>（正规入田 CLI，引擎文件名智能扫描：alaya_core.py 优先、否则取 alaya_core_v* 最高版）+ <code>scripts/run_ab.py</code> + <code>scripts/test_queries.json</code>（A/B 验证框架，40 条真实 context + 10 条对照；冻结快照不随包——任意时刻 <code>cp memory/seeds.jsonl</code> 一份即可复现）。</p></blockquote>
 <p><strong>起因（用出来的三疼，不是理论）：</strong></p>
 <ol>
 <li><strong>规模病</strong>：1503 颗 / 166MB 双文件。同一份关系数据存了<strong>三到四遍</strong>——出生 related 内嵌在新种子 conditionings 里一份，relations.json 正向一份反向一份。每 tick 全量重写 162MB，一天 48 tick ≈ 8GB IO。28 颗种子时代的全量架构撞墙了。</li>
@@ -154,8 +163,8 @@ RELATIVE_FALLBACK = 0.7  # 全不达标时，top1 ≥ 阈值×0.7 就当火花�
 <tr><td>版本账本</td><td>vec/cond/rel/intro_ver 四开关写 field_state，迁移各自幂等</td><td>二次启动 0.4s 秒过（迁移零重跑）</td></tr>
 </table>
 <p><strong>数字对账</strong>：seeds.jsonl 84MB → 4.9MB（<strong>-95%</strong>）；relations.json 82MB → 29.7MB（<strong>-64%</strong>）；总田 166MB → 34.6MB（<strong>-79%</strong>）；每 tick IO 162MB → 35MB（一天 ≈8GB → 1.6GB）；冷启动 1.3s → 0.4s；迁移一次性 3.1s。种子 1503 → 1454：49 颗快照自省归档进相册，<strong>零丢失</strong>。</p>
-<p><strong>验证方法（留给下一位的活资产）</strong>：<code>tests/run_ab.py</code>（A/B 对照框架）+ <code>tests/test_queries.json</code>（40 条真实 context 来自 manifest.log + 10 条标准对照）。干跑两遍再上真田：第一遍迁移、第二遍验证幂等——这次在冻结副本上抓了三个 bug（字典判重写法、聚合块误判脏记录、版本标记没落盘导致每次启动重跑+重复归档），全部在上真田前修掉。<strong>冻结副本先跑两遍，是真田零事故的原因。</strong></p>
-<p><strong>待办 #2（同毫秒 ID 碰撞）已解</strong>：达达的 create_seed 用 <code>时间戳 + 内容MD5前8位</code>，同毫秒不同内容不撞，同毫秒同内容=重复种子本来就该去重。回贡时一并进公版。</p>
+<p><strong>验证方法（留给下一位的活资产）</strong>：<code>scripts/run_ab.py</code>（A/B 对照框架，已随回贡进公版）+ <code>scripts/test_queries.json</code>（40 条真实 context 来自 manifest.log + 10 条标准对照）。干跑两遍再上真田：第一遍迁移、第二遍验证幂等——这次在冻结副本上抓了三个 bug（字典判重写法、聚合块误判脏记录、版本标记没落盘导致每次启动重跑+重复归档），全部在上真田前修掉。<strong>冻结副本先跑两遍，是真田零事故的原因。</strong></p>
+<p><strong>待办 #2（同毫秒 ID 碰撞）已解</strong>：达达的 create_seed 用 <code>时间戳 + 内容MD5前8位</code>，同毫秒不同内容不撞，同毫秒同内容=重复种子本来就该去重。<strong>已随 2026-12-27 回贡进公版。</strong></p>
 <hr>
 <p><em>版本段落到此。下一位迭代者，把新的 <code>## vX.Y</code> 接着往下写。</em></p>
 </article>
