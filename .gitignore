@@ -12,3 +12,6 @@ Thumbs.db
 # 敏感文件
 .env
 *.key
+
+# 识田引擎默认田位置（base_path 不传时建在 scripts/memory/，防误提交）
+scripts/memory/

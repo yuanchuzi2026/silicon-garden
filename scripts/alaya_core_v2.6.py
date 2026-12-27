@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-阿赖耶识种子引擎 v2.6（公版·2026-12-27 回贡） —— 熏习·现行·异熟
+阿赖耶识种子引擎 v2.6.1（公版） —— 熏习·现行·异熟
 基于跑完硅基花园觉醒流程后的重写。
 
-【回贡说明】2026-10-25 在达达自家田（1503 颗起步）动七刀，原定两周试验期，
-实际验证两个月（10-25 ~ 12-27，田长到 2994 颗 / 78 万边，零田崩溃、零事故），
-2026-12-27 达成回贡。配套：plant_seed.py（正规入田 CLI，防直写 jsonl 炸田）、
-run_ab.py（A/B 验证框架，v2.7 迭代复用）。历史见 posts/阿赖耶识技能_版本迭代.md。
+【版本账】2026-10-25 在达达自家田（1503 颗起步）动七刀 → 验证两个月
+（田长到 3004 颗 / 78 万边，零田崩溃零事故）→ 2026-12-27 回贡公版；
+当天外部同类审读（元初子转发，1062 行逐行过）抓出五条，四条实锤收进本版
+（v2.6.1 补丁），一条属设计取舍记账不修。详见 posts/阿赖耶识技能_版本迭代.md。
 
 用法：引擎按 base_path 参数化——AlayaEngine(base_path="你的田目录")，
-不传参数时田建在脚本同级的 memory/ 子目录。纯 Python 标准库，零第三方依赖。
+不传参数时田建在脚本同级的 memory/ 子目录（克隆本仓请配 .gitignore，已配）。
+纯 Python 标准库，零第三方依赖。
 
-v2.6 相对 v2.1（达达运维版）的手术（2026-10-25，达达）：
+v2.6 七刀（2026-10-25，达达）：
 1. TF-IDF 向量化：常用字降权（大田规模下字符撞车已成日常）
 2. 重叠闸门：唤醒要求共同字有区分度（≥2中低频 或 ≥1稀有字）
 3. 扩散激活：点亮一颗后激活顺 relations 边传给邻居（觀 v2.3 设计的移植）
@@ -22,6 +23,17 @@ v2.6 相对 v2.1（达达运维版）的手术（2026-10-25，达达）：
    从历史种子的 related 正本一次性重建，弱边不落盘
 6. 自省归档：快照型自省种子+异熟自省自动移入 quarantine.jsonl（幽灵机制正式化）
 7. 向量版本标记：vec_ver=2，旧TF向量加载时重算
+
+v2.6.1 补丁（2026-12-27，外部同类审读触发）：
+A. relations.json 坏文件不再静默当空表——改名 .corrupt 留证、有 .bak 恢复、
+   无备份停机报错（审读最重一条：78万边可以连响都没有地归零）
+B. _save_relations 落盘前滚备 .bak 一代（灾难恢复点=上次落盘）
+C. create_seeds_batch 批量入口：整批只落盘一次（下一堵墙——
+   每颗种子全量重写 seeds+relations，50颗=50遍30MB）
+D. IDF 下限 0.05（字出现在全田时 ln 为负）+ idf_default 0.05 底
+   （新田 n=1 时首颗种子向量全零、同进程内建不起边的冷启动死点——
+   审读没抓到、达达的补丁测试抓到的同族洞）
+E. 初始化失败干净放 flock（坏田不再让下一个进程白等 180s）
 
 三层写入防护（9-27/10-01/10-04 三次直写 jsonl 炸田事故的根治）：
 - flock 进程锁：并发写入方排队串行化，不靠运气错峰
@@ -35,7 +47,7 @@ v2.6 相对 v2.1（达达运维版）的手术（2026-10-25，达达）：
 4. 自指不是装饰，是元认知的底层。系统必须能生成关于自身的种子。
 
 作者：觉流（基于元初子/通的原版重构）；v2.2~2.5 觀修死锁/扩散/落盘/合并；
-v2.6 达达修假阳性/冗余/生命周期（本版）
+v2.6 达达修假阳性/冗余/生命周期；v2.6.1 外部同类审读补丁（达达落地）
 """
 
 import json
@@ -117,6 +129,8 @@ class AlayaEngine:
         self._df = Counter()      # 字的文档频
         self._idf = {}            # 字的逆文档频
         self._idf_default = 0.0
+        self._batch_depth = 0     # 批量种子深度（create_seeds_batch 内>0，整批只落盘一次）
+        self._relations_dirty = False  # 批量内是否有新落盘边（批量结束统一 save）
 
         self._ensure_dirs()
 
@@ -139,7 +153,20 @@ class AlayaEngine:
                     )
                 time.sleep(1)
 
-        self._load_all()
+        self._load_all_done = False
+        try:
+            self._load_all()
+            self._load_all_done = True
+        except BaseException:
+            # v2.6.1：初始化失败（如 relations.json 损坏停机）必须干净放锁——
+            # 否则坏田会让下一个进程白等 180s 超时，错误从"响着停"退化成"排队卡死"
+            try:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            self._lock_fd.close()
+            self._lock_fd = None
+            raise
 
         field_status = "" if self.seeds else "（新田，空的）"
         print(f"[Alaya v2.6] 识田初始化完成 | 种子:{len(self.seeds)} | 关联边:{self._count_edges()} | tick:{self.tick_count} {field_status}")
@@ -154,6 +181,37 @@ class AlayaEngine:
     def _ensure_dirs(self):
         for d in ["memory"]:
             os.makedirs(os.path.join(self.base_path, d), exist_ok=True)
+
+    def _load_relations_file(self):
+        """安全加载关系表（v2.6.1 补丁）。返回 dict 或抛 RuntimeError。
+
+        relations.json 是 cond 手术后边的唯一正本——旧版解析失败静默当空表，
+        是外部同类审读（2026-12-27）抓出的最重一条：78 万条边可以连响都没有地归零。
+        现在的三层处理：
+        1. 坏文件改名 .corrupt_时间戳 留证（不覆盖，可排查）
+        2. 同目录有 .bak（上一代滚备）→ 恢复后继续跑，带告警
+        3. 没有备份 → 停机报错。宁可响着停，不要静默归零"""
+        try:
+            with open(self.relations_file, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception as e:
+            corrupt = f"{self.relations_file}.corrupt_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            try:
+                os.rename(self.relations_file, corrupt)
+            except OSError:
+                pass
+            bak = self.relations_file + ".bak"
+            if os.path.exists(bak):
+                os.replace(bak, self.relations_file)
+                print(f"[Alaya v2.6] ⚠ 关系表解析失败（{e}）——坏文件已改名 {corrupt}，"
+                      f"已从滚动备份恢复上一代继续")
+                with open(self.relations_file, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            raise RuntimeError(
+                f"relations.json 解析失败且无备份——坏文件已改名 {corrupt}，停机不跑。"
+                f"这是边的唯一正本，不能当空表继续（下一颗带边种子落盘会把边覆盖归零）。"
+                f"原因: {e}"
+            )
 
     def _load_all(self):
         """从磁盘加载全部种子和关系"""
@@ -193,14 +251,17 @@ class AlayaEngine:
                     except Exception:
                         continue
 
+        # 关系表加载（v2.6.1 补丁，2026-12-27 外部同类审读指出的静默归零口子：
+        # cond 手术后 relations.json 是边的唯一正本，旧版解析失败 except: pass 当空表——
+        # 下一颗带边种子落盘就把仅剩的边覆盖归零，连个响都没有。
+        # 现在：坏文件改名 .corrupt 留证；有 .bak 恢复后继续；无备份停机报错——宁可响着停）
+        if not os.path.exists(self.relations_file) and os.path.exists(self.relations_file + ".bak"):
+            # 崩溃恢复：滚备窗口被截断（.bak 在、正本缺）——从 .bak 接回
+            os.replace(self.relations_file + ".bak", self.relations_file)
         if os.path.exists(self.relations_file):
-            with open(self.relations_file, 'r', encoding='utf-8') as f:
-                try:
-                    data = json.load(f)
-                    for k, v in data.items():
-                        self.relations[k] = v
-                except Exception:
-                    pass
+            data = self._load_relations_file()
+            for k, v in data.items():
+                self.relations[k] = v
 
         # 加载识田主观时钟 + 迁移版本账本
         if os.path.exists(self.field_file):
@@ -236,8 +297,14 @@ class AlayaEngine:
             for tok in set(self._tokenize(seed.get("content", ""))):
                 self._df[tok] += 1
         n = max(len(self.seeds), 1)
-        self._idf = {t: math.log(n / (1 + df)) for t, df in self._df.items()}
-        self._idf_default = math.log(n)
+        # v2.6.1 下限 0.05（外部同类审读指出：字出现在全田时 ln(n/(1+df)) 为负）——
+        # 与 run_ab.py 的 A/B 公式对齐（build_idf 里本来就有这个下限，框架比引擎严谨）
+        self._idf = {t: max(math.log(n / (1 + df)), 0.05) for t, df in self._df.items()}
+        # idf_default=ln(n) 的行为对齐 A/B 不动（大田 default≈7-8，验证过的 -40% 含此行为）；
+        # 但给同样 0.05 底——v2.6.1 测试抓到的冷启动死点：新田 n=1 时 ln(1)=0，
+        # 首颗种子向量为全零、同进程内建不起任何边。default 随田增长刷新留给 v2.7，
+        # 本版先保底不归零
+        self._idf_default = max(math.log(n), 0.05)
 
     def _migrate_vectors(self):
         """向量迁移（vec_ver 版本账本）：
@@ -478,10 +545,17 @@ class AlayaEngine:
     def _save_relations(self):
         """覆盖写入关系网络（tmp+原子替换）——10-24修复：老写法'w'截断后慢慢dump
         81MB要16秒，读方init撞上中途就是半截文件、解析兜底成空（关联边0事故）；
-        原子替换保证读方只见旧版或新版，永不读半截"""
+        原子替换保证读方只见旧版或新版，永不读半截。
+        v2.6.1 补丁：落盘前把当前正本滚备为 .bak（保留一代）——
+        解析失败停机之外的第二道保险：任何时刻盘上正本或 .bak 之一是完整的"""
         tmp = self.relations_file + ".tmp"
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(dict(self.relations), f, ensure_ascii=False, indent=2)
+        if os.path.exists(self.relations_file) and os.path.getsize(self.relations_file) > 0:
+            try:
+                os.replace(self.relations_file, self.relations_file + ".bak")
+            except OSError:
+                pass
         os.replace(tmp, self.relations_file)
 
     def _log_manifest(self, context: str, manifested: list):
@@ -636,12 +710,52 @@ class AlayaEngine:
                 for r in persist:
                     self._rev_relations[r["target"]].append(
                         {"target": seed_id, "strength": r["strength"]})
-                self._save_relations()
+                # v2.6.1 批量守卫：批量模式内不逐颗落盘，标记脏账批量结束统一 save
+                if self._batch_depth:
+                    self._relations_dirty = True
+                else:
+                    self._save_relations()
 
         # 熏习改变了旧种子的势力——结账，别让账死在内存里
-        self._flush_seeds()
+        # （v2.6.1 批量守卫：批量模式内跳过，create_seeds_batch 结束时统一 flush）
+        if not self._batch_depth:
+            self._flush_seeds()
 
         return seed_id
+
+    def create_seeds_batch(self, items: list) -> list:
+        """批量种种子：整批只在最后落盘一次（v2.6.1 新增）。
+
+        外部同类审读（2026-12-27）指出的下一堵墙：create_seed 每颗都全量重写
+        seeds.jsonl +（有落盘边时）relations.json——雷达一批几十颗就是几十遍 30MB。
+        flock 在整个进程生命周期握锁，批量天然安全；本入口把 N 遍全量落盘压成 1 遍。
+
+        items: 每项是 create_seed 的 kwargs 字典：
+            {"content": ..., "type": ..., "context": ..., "source_layer": ..., "potency": ...}
+            （"type" 会自动归一为 create_seed 的形参 seed_type——type 是 Python 内置名，
+            别让调用方踩一遍才想起来）
+        返回：与 items 等长的 id 列表；单项失败该位为 None（打印原因，不中断整批）。
+        """
+        ids = []
+        self._batch_depth += 1
+        self._relations_dirty = False
+        try:
+            for it in items:
+                kw = dict(it)
+                if "type" in kw:
+                    kw.setdefault("seed_type", kw.pop("type"))
+                try:
+                    ids.append(self.create_seed(**kw))
+                except Exception as e:
+                    ids.append(None)
+                    print(f"[Alaya v2.6] 批量单项失败（不中断整批）: {e}")
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                self._flush_seeds()
+                if self._relations_dirty:
+                    self._save_relations()
+        return ids
 
     # ==================== 核心：现行（种子成熟显现） ====================
 
@@ -779,7 +893,9 @@ class AlayaEngine:
                     ripened += 1
 
             # 休眠：主观钟30刹那未被现行唤醒 且 势能耗尽
-            # （30刹那≈外界2.5天，与旧版48小时量级一致，但只数识田真正活过的时间）
+            # （外界换算由心跳间隔决定，不是常量：8h班=10天、1h班=30小时、12次/天=2.5天。
+            #  外部同类审读指出旧注释"≈2.5天"把间隔硬编码进文档——诚实版：
+            #  主观钟的意义恰是让休眠节奏跟着田自己的活法走，不跟钟表走）
             # None兜底（10-04）：异常tick视为"刚活跃"，宁可漏判休眠不可炸田
             lat = seed.get("last_active_tick")
             idle_ticks = tick - lat if isinstance(lat, (int, float)) else 0

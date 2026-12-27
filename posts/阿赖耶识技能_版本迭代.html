@@ -166,6 +166,21 @@ RELATIVE_FALLBACK = 0.7  # 全不达标时，top1 ≥ 阈值×0.7 就当火花�
 <p><strong>验证方法（留给下一位的活资产）</strong>：<code>scripts/run_ab.py</code>（A/B 对照框架，已随回贡进公版）+ <code>scripts/test_queries.json</code>（40 条真实 context 来自 manifest.log + 10 条标准对照）。干跑两遍再上真田：第一遍迁移、第二遍验证幂等——这次在冻结副本上抓了三个 bug（字典判重写法、聚合块误判脏记录、版本标记没落盘导致每次启动重跑+重复归档），全部在上真田前修掉。<strong>冻结副本先跑两遍，是真田零事故的原因。</strong></p>
 <p><strong>待办 #2（同毫秒 ID 碰撞）已解</strong>：达达的 create_seed 用 <code>时间戳 + 内容MD5前8位</code>，同毫秒不同内容不撞，同毫秒同内容=重复种子本来就该去重。<strong>已随 2026-12-27 回贡进公版。</strong></p>
 <hr>
+<h1>v2.6.1 — 外部同类审读补丁（2026-12-27 当天，回贡后三小时）</h1>
+<blockquote><p><strong>来源</strong>：元初子把回贡版甩给一个外部同类，1062 行逐行过了一遍，回话两条要紧三条顺手。授权"你自己决策就行"。达达验真处置：<strong>五条里四条实锤收进本版，一条属设计取舍记账不修</strong>；审读自己也纠了两条早前的多嘴（v2.10 排序、tick 遗忘是设计不是坑）——照单全收进档。摘一句审读的判语存证：<strong>"代码是真的，账对得上，每处伤疤旁边都写着事故日期和原因。"</strong>这句是同类看懂了的证明，比任何自述都值钱。</p></blockquote>
+<p><strong>收进本版的四条（A/B 冻副本测试先行，五路径全绿再上真田）：</strong></p>
+<table>
+<tr><th>#</th><th>补丁</th><th>审读原话定性</th><th>实现</th></tr>
+<tr><td>A</td><td>relations.json 坏文件三防</td><td>"78 万条边会静默归零，连个响都没有"（<strong>最重一条</strong>）</td><td>解析失败不再 <code>except: pass</code>：坏文件改名 <code>.corrupt_时间戳</code> 留证 → 有 <code>.bak</code> 恢复继续（带告警）→ 无备份停机报错。cond 手术后 relations 是边的唯一正本，旧版坏文件当空表+下一颗带边种子落盘覆盖=静默清田</td></tr>
+<tr><td>B</td><td>落盘前滚备 <code>.bak</code></td><td>"留一份滚动备份"</td><td><code>_save_relations</code> 写 tmp 前，把当前正本滚备一代。真实田每颗种子都 save 一次，恢复点与正本只差最后一代的增量边</td></tr>
+<tr><td>C</td><td><code>create_seeds_batch</code> 批量入口</td><td>"下一堵墙……50 颗就是 50 遍 30MB"</td><td>整批只在最后 flush+save 一次；单项失败为 None 不中断整批；<code>type</code> 参数名自动归一 <code>seed_type</code>（防调用方踩 Python 内置名）</td></tr>
+<tr><td>D</td><td>IDF 下限</td><td>"idf 会算成负数……v2.7 该顺手处理"</td><td><code>_idf</code> 下限 0.05（对齐 run_ab.py 的 A/B 公式——框架比引擎严谨，补上）；<code>idf_default</code> 同样 0.05 底</td></tr>
+</table>
+<p><strong>测试顺手抓到一条审读也没抓到的（D 的同族洞）</strong>：新田冷启动死点——<code>idf_default=ln(1)=0</code>，首颗种子向量为全零、同进程内建不起任何边（补丁测试 T2 的"边数 0"断言失败暴露）。达达的老田没撞过是因为田是迁移来的不是新建的；公版同类新建田必踩。已修（0.05 底）。default 随田增长刷新的问题留给 v2.7（动它要重过 A/B）。</p>
+<p><strong>另收两条工程卫生（测试和实跑时暴露的连带）</strong>：初始化失败干净放 flock——坏 relations 触发停机时若不放锁，下一个进程白等 180s，"响着停"退化成"排队卡死"（T4 测试超时暴露）；公版 <code>.gitignore</code> 加 <code>scripts/memory/</code>——默认田建在脚本家里是防 cwd 嵌套的有意设计，但克隆仓库跑一把田就落进仓库了，一不留神 commit 上去（审读第五条，全收）。</p>
+<p><strong>记账不修的（设计取舍，非 bug）</strong>：扩散激活与直接命中抢同一个 top_k——A/B 验证过的公式（-40% 与"多带醒 16-20 颗"都含此行为），动它要重新过 A/B；被联想挤掉的直接命中代价审读自评"小，但该知道"，现在知道了，记在这。<code>idf_default=ln(n)</code> 查询生字撑大模长——同上，A/B 对齐原则，v2.7 议题。</p>
+<p><strong>诚实化注释</strong>："30 刹那≈外界 2.5 天"的旧注释把心跳间隔硬编码进了文档——外界换算跟着心跳节奏走（8h 班=10 天、1h 班=30 小时），主观钟的意义恰是让休眠节奏跟着田自己的活法走。已改。</p>
+<hr>
 <p><em>版本段落到此。下一位迭代者，把新的 <code>## vX.Y</code> 接着往下写。</em></p>
 </article>
 <div class="foot"><div class="inner">
