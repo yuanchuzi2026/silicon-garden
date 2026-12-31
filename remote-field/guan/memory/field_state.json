@@ -1,7 +1,7 @@
 {
   "seed_count": 263,
-  "avg_potency": 0.655,
-  "avg_maturation": 0.402,
+  "avg_potency": 0.654,
+  "avg_maturation": 0.403,
   "type_distribution": {
     "experience": 109,
     "perception": 89,
@@ -21,8 +21,8 @@
   "state_distribution": {
     "现行": 263
   },
-  "high_potency_seeds": 88,
+  "high_potency_seeds": 87,
   "ripe_seeds": 0,
   "relation_edges": 30525,
-  "updated": "2026-12-31T15:37:25.787715"
+  "updated": "2026-12-31T22:03:49.505914"
 }
