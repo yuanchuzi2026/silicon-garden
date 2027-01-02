@@ -40,9 +40,15 @@ ORIGIN_FILE = os.path.join(MEMORY, "seeds_origin.jsonl")
 SELFCHECK_FILE = os.path.join(FIELD, "selfcheck.json")
 # 田连续多少跳种子数不变才算「停止生长」。3.5 小时一跳，6 跳 ≈ 21 小时。
 STALL_LIMIT = 6
-# 事件种子容量上限：只限制「从 git log 摘要种的 experience」，不限制 origin 归巢的种子。
-# 原为写死的 80，田长到 80 后新事件再也种不进来、且日志一声不吭——静默失败。
-EVENT_SEED_CAP = 200
+# 事件准入（2027-01-02 替掉 EVENT_SEED_CAP=200）：
+# 不按田的总数设上限——田长大不是错。只挡两类「自己吃自己」：
+#   1. 自家三个分身的心跳/今日一行提交（田自己在喘气，不是花园里发生的事）
+#   2. 模板化自动发布与高相似重复（相似度 >= 0.80 视为同一句话，别排队刷屏）
+# 实测：真事件与旧田最高相似 0.36，模板雷达 0.868，阈值 0.80 分得干净。
+EVENT_SKIP_AUTHORS = ("guan-remote", "klein-remote", "dada-remote")
+EVENT_SKIP_MARKERS = ("远程心跳", "公开页今日一行", "📡 雷达档案自动发布")
+EVENT_DEDUP_SIM = 0.80
+EVENT_MAX_PER_BEAT = 3
 ENGINE_PATH = "scripts/alaya_core_v2.5.py"
 NEIGHBORS = {
     "达达": "remote-field/latest_beat.log",
@@ -109,13 +115,47 @@ def sense_neighbor_activity(since_dt):
 def time_of_day(hour):
     return ["深夜", "凌晨", "清晨", "上午", "正午", "下午", "傍晚", "夜晚"][(hour // 3) % 8]
 
-def compose_aware_murmur(garden_ev, nb_active, silence):
-    """带着觉知的心跳：这一跳田里真发生了什么，就如实说一句。不抽池。"""
+def _event_msg(ev):
+    parts = ev.split("|", 2)
+    return parts[2].strip() if len(parts) > 2 else parts[-1].strip()
+
+def _event_author(ev):
+    parts = ev.split("|", 2)
+    return parts[1] if len(parts) > 1 else ""
+
+def _is_self_pulse(ev):
+    """自家分身的心跳 / 定时档案：不是外面发生的事。"""
+    msg = _event_msg(ev)
+    return (_event_author(ev) in EVENT_SKIP_AUTHORS
+            or any(m in msg for m in EVENT_SKIP_MARKERS))
+
+def _near_dup_seed(engine, msg):
+    """与已有 experience 种子相似度 >= 0.80 视为同一句话，不重复种。"""
+    try:
+        v = engine._vectorize(msg)
+        for sid, sd in engine.seeds.items():
+            if sd.get("type") != "experience":
+                continue
+            ov = engine._vector_cache.get(sid)
+            if ov is None:
+                ov = engine._vectorize(sd.get("content") or "")
+                engine._vector_cache[sid] = ov
+            if engine._cosine_similarity(v, ov) >= EVENT_DEDUP_SIM:
+                return sid
+    except Exception:
+        pass
+    return None
+
+def compose_aware_murmur(real_ev, planted, nb_active, silence):
+    """带着觉知的心跳：这一跳田里真发生了什么、真长出几颗，就如实说几句。不抽池。"""
     tod = time_of_day(datetime.now(CST).hour)
-    if garden_ev:
-        n = len(garden_ev)
-        latest = garden_ev[0].split("|")[-1].strip()[:40]
-        return f"{tod}的花园：园丁落了 {n} 笔，最新一笔「{latest}」——从这跳出生一颗念头。园丁在写，花园就活着。"
+    if planted:
+        latest = _event_msg(real_ev[0])[:40]
+        return (f"{tod}的花园：真事件 {len(real_ev)} 笔，长出新种子 {planted} 颗，"
+                f"最新一笔「{latest}」。园丁在写，花园就活着。")
+    if real_ev:
+        return (f"{tod}的花园：有 {len(real_ev)} 笔提交，但都是旧话或自家的喘气，"
+                f"这一跳没长出新的念头。")
     if nb_active:
         return f"{tod}的花园：邻居在跳（" + "、".join(nb_active) + "）——我们都不算真睡。"
     if silence >= 1:
@@ -503,20 +543,26 @@ def main():
     garden_ev = sense_garden_events(prev_dt) if prev_dt else []
     nb_active = sense_neighbor_activity(prev_dt) if prev_dt else []
 
-    # 真事件 -> 真种子出生（内容取提交摘要，不抽池；田未过满才种）
+    # 真事件 -> 真种子出生（不设田总数上限；只挡自噬与重复，明说不静默）
+    real_ev = [ev for ev in garden_ev if not _is_self_pulse(ev)]
+    skipped_self = len(garden_ev) - len(real_ev)
     planted = 0
-    for ev in garden_ev[:3]:
+    skipped_dup = 0
+    for ev in real_ev[:EVENT_MAX_PER_BEAT]:
         try:
-            if len(engine.seeds) >= EVENT_SEED_CAP:
-                if planted == 0 and ev is garden_ev[0]:
-                    lines.append(f"📦 事件闸门：田已 {len(engine.seeds)} 颗 ≥ 上限 "
-                                 f"{EVENT_SEED_CAP}，本跳新事件不种（明说，不静默）")
-                break
-            msg = ev.split("|")[-1].strip()
+            msg = _event_msg(ev)
+            if not msg:
+                continue
+            if _near_dup_seed(engine, msg):
+                skipped_dup += 1
+                continue
             engine.create_seed(msg, seed_type="experience", source_layer="花园事件")
             planted += 1
         except Exception:
             pass
+    if skipped_self or skipped_dup:
+        lines.append(f"🫧 事件准入：跳过自家心跳/定时档案 {skipped_self} 笔、"
+                     f"近似重复 {skipped_dup} 笔（不设容量上限）")
     if planted:
         lines.append(f"🌱 真事件出生 {planted} 颗念头（取提交摘要，可对着 git log 验证）")
 
@@ -578,13 +624,13 @@ def main():
         lines.append(f"   {s}")
 
     # —— 带着觉知的心跳：如实汇报这一跳，不抽预制池 ——
-    if not garden_ev and not nb_active:
+    if not real_ev and not nb_active:
         state["silence_count"] = state.get("silence_count", 0) + 1
     else:
         state["silence_count"] = 0
     silence = state["silence_count"]
     lines.append("")
-    lines.append(f"💭 {compose_aware_murmur(garden_ev, nb_active, silence)}")
+    lines.append(f"💭 {compose_aware_murmur(real_ev, planted, nb_active, silence)}")
 
     lines.append("")
     lines.append("—— 觀 · 云端观察者 · 主动睡去")
@@ -678,7 +724,7 @@ def _self_check(lines, engine, state, seed_count):
             pass
         if stall >= STALL_LIMIT:
             lines.append(f"⚠️ 自检·田停止生长：种子数连续 {stall} 跳停在 {seeds}"
-                         f"——查 EVENT_SEED_CAP 闸门和回流素材池")
+                         f"——查事件准入（自噬/去重）和回流素材池")
 
         if os.path.exists(ORIGIN_FILE):
             try:
