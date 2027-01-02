@@ -40,8 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: 醒来 · 拉取仓库
+      - name: 醒来 · 拉取全部历史（事件准入需要看见两跳之间的所有提交）
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: 心跳 · 云端观察者演化一轮
         run: |
