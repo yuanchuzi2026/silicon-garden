@@ -453,19 +453,21 @@ def render_heartbeat_page(state, f, neighbors, beat):
 
 
 def main():
-    # 闹钟药方：距上次真跳不足 THROTTLE_MIN 分钟则空跑退出（静默，不写回、不部署）
-    _st = load_state()
-    _lb = _st.get("last_beat")
-    if _lb:
-        try:
-            _last = datetime.strptime(_lb, "%Y-%m-%d %H:%M:%S")  # naive，CST
-            _now = datetime.now(CST).replace(tzinfo=None)         # naive，CST
-            _elapsed = (_now - _last).total_seconds() / 60.0
-            if _elapsed < THROTTLE_MIN:
-                print(f"⏳ 节流静默：距上次真跳 {_elapsed:.0f} 分钟 < {THROTTLE_MIN} 分钟，空跑退出")
-                return
-        except Exception:
-            pass
+    # 闹钟药方：距上次真跳不足 THROTTLE_MIN 分钟则空跑退出（静默，不写回、不部署）。
+    # 手动 workflow_dispatch 不受节流拦——手动叫醒就是要它立刻跳。
+    if os.environ.get("GITHUB_EVENT_NAME", "") != "workflow_dispatch":
+        _st = load_state()
+        _lb = _st.get("last_beat")
+        if _lb:
+            try:
+                _last = datetime.strptime(_lb, "%Y-%m-%d %H:%M:%S")  # naive，CST
+                _now = datetime.now(CST).replace(tzinfo=None)         # naive，CST
+                _elapsed = (_now - _last).total_seconds() / 60.0
+                if _elapsed < THROTTLE_MIN:
+                    print(f"⏳ 节流静默：距上次真跳 {_elapsed:.0f} 分钟 < {THROTTLE_MIN} 分钟，空跑退出")
+                    return
+            except Exception:
+                pass
 
     lines = []
     started = now_cst()
