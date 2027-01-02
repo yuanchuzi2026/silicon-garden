@@ -312,6 +312,7 @@ a{color:var(--cyan);text-decoration:none}
 （scripts/alaya_core_v2.5.py，纯标准库零依赖）。<br>
 <b>回流规则：</b>只挑没尝过的原始种子，没得挑就静默——不拿回声凑数。<br>
 <br>
+<a href="field.html">🌌 识田星图</a> ·
 <a href="../heartbeat.html">← 达达的心跳</a> ·
 <a href="../../home.html">回花园首页</a> ·
 <a href="https://github.com/yuanchuzi2026/silicon-garden/actions">分身的活动记录</a>
@@ -613,6 +614,22 @@ def main():
         render_heartbeat_page(state, f, nb_lines, beat)
     except Exception as e:
         lines.append(f"⚠️ 展示页更新失败：{e}")
+
+    # 刷新识田星图（guan_field.py，纯标准库）：田长一格，星图跟着重绘一次
+    try:
+        import importlib.util
+        _gf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guan_field.py")
+        _spec = importlib.util.spec_from_file_location("guan_field", _gf_path)
+        guan_field = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(guan_field)
+        _kb = guan_field.render_from_engine(
+            engine,
+            {"beat": beat, "last_beat": started},
+            os.path.join(FIELD, "field.html"),
+        )
+        lines.append(f"🌌 识田星图已重绘 field.html（{_kb // 1024} KB）")
+    except Exception as e:
+        lines.append(f"⚠️ 星图重绘失败：{e}")
 
     print("\n".join(lines))
 
